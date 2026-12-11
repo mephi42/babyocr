@@ -1,0 +1,16 @@
+#!/bin/sh
+# System packages for running fontocr.py and its tests on Ubuntu.
+set -eu
+
+if [ "$(id -u)" -eq 0 ]; then
+    sudo=
+else
+    sudo=sudo
+fi
+
+# The test fonts, and venv for installing fontocr.py's dependencies.
+$sudo apt-get update
+$sudo apt-get install -y --no-install-recommends \
+    fonts-dejavu-core \
+    fonts-noto-mono \
+    python3-venv
