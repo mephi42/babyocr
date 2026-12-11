@@ -50,6 +50,9 @@ class TestFontOCR(unittest.TestCase):
     def test_5(self):
         self.check("5", "Noto Sans Mono Regular")
 
+    def test_6(self):
+        self.check("6", "Noto Sans Mono Regular")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -338,7 +338,7 @@ class Templates:
             # vanish.
             b = (
                 (blurred >= prn.level * 255)
-                | ((canvas >= 128) & (blurred >= prn.level * 128))
+                | ((canvas >= 128) & (blurred >= prn.level * min(128, blurred.max())))
             ).astype(np.uint8)
             ys, xs = np.nonzero(b)
             if len(ys) == 0:
@@ -452,9 +452,25 @@ def rasterize(page, dpi):
 def binarize(gray):
     k = max(15, (min(gray.shape) // 40) | 1)
     bg = cv2.GaussianBlur(cv2.dilate(gray, np.ones((k, k), np.uint8)), (0, 0), k)
-    norm = np.clip(gray.astype(np.float32) / np.maximum(bg, 1) * 255, 0, 255)
-    norm = norm.astype(np.uint8)
-    _, ink = cv2.threshold(norm, 0, 1, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    dark = 1 - np.clip(gray.astype(np.float32) / np.maximum(bg, 1), 0, 1)
+    ink = _otsu(dark)
+    if not ink.any():
+        return ink
+    # Ink fades unevenly: scale darkness to the page's typical ink, over
+    # about an inch.  The scale is smooth, so compute it at 1/8 size.
+    small = (gray.shape[1] // 8, gray.shape[0] // 8)
+    w = cv2.resize(ink.astype(np.float32), small, interpolation=cv2.INTER_AREA)
+    d = cv2.resize(dark * ink, small, interpolation=cv2.INTER_AREA)
+    w = cv2.GaussianBlur(w, (0, 0), k / 2)
+    d = cv2.GaussianBlur(d, (0, 0), k / 2)
+    gain = np.where(w > 0.01, dark[ink > 0].mean() * w / np.maximum(d, 1e-6), 1)
+    gain = cv2.resize(np.clip(gain, 1 / 3, 3), gray.shape[::-1])
+    return _otsu(dark * gain)
+
+
+def _otsu(dark):
+    norm = (np.clip(dark, 0, 1) * 255).astype(np.uint8)
+    _, ink = cv2.threshold(norm, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return ink
 
 
@@ -486,12 +502,12 @@ def strip_geany(ink, dpi):
     pt = dpi / 72
     m = cv2.dilate(ink, np.ones((1, 3), np.uint8))
     m = cv2.morphologyEx(
-        m, cv2.MORPH_CLOSE, np.ones((max(3, round(1.5 * pt)), 1), np.uint8)
+        m, cv2.MORPH_CLOSE, np.ones((max(3, round(4 * pt)), 1), np.uint8)
     )
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dpi, 1), np.uint8))
-    # The rule may lean against the deskewed text, bend, and jump sideways
-    # where the scan is warped.
-    joined = cv2.dilate(m, np.ones((1, round(3 * pt)), np.uint8))
+    # The rule may lean against the deskewed text, bend, jump sideways where
+    # the scan is warped, and break up where the ink faded.
+    joined = cv2.dilate(m, np.ones((dpi, round(3 * pt)), np.uint8))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
     if len(stats) < 2:
         return False
@@ -503,10 +519,53 @@ def strip_geany(ink, dpi):
     np.maximum.at(edge, ys, xs)
     rows = np.flatnonzero(edge >= 0)
     right = np.interp(np.arange(ink.shape[0]), rows, edge[rows]) + 1
+    top, bottom = ys.min() + round(2 * pt), ys.max() + 1
+    span = _line_number_span(ink, right, ys.min(), ys.max(), pt)
+    if span:
+        top, bottom = min(top, span[0]), max(bottom, span[1])
     ink[np.arange(ink.shape[1])[None, :] <= right[:, None]] = 0
-    ink[: ys.min() + round(2 * pt)] = 0
-    ink[ys.max() + 1 :] = 0
+    ink[:top] = 0
+    ink[bottom:] = 0
     return True
+
+
+def _line_number_span(ink, right, top, bottom, pt):
+    """Rows from the first to the last line number, for when the rule's ends
+    faded: walk from the numbers beside the rule [top, bottom] in whole line
+    pitches.  The header's lines sit half a line height off that pitch:
+    https://github.com/geany/geany/blob/2.0.0/src/printing.c#L157-L165"""
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    x, y, w, h = stats[1:, :4].T
+    gap = right[y + h // 2] - (x + w)
+    nums = stats[1:][(gap > 2 * pt) & (gap < 25 * pt) & (h > 2 * pt)]
+    nums = nums[np.argsort(nums[:, 1])]
+    rows = []
+    for y0, h0 in nums[:, [1, 3]]:
+        if rows and y0 < rows[-1][1] + 2 * pt:
+            rows[-1][1] = max(rows[-1][1], y0 + h0)
+        else:
+            rows.append([y0, y0 + h0])
+    rows = np.array(rows).reshape(-1, 2)
+    beside = np.flatnonzero((rows[:, 0] >= top) & (rows[:, 1] <= bottom))
+    if len(beside) < 2:
+        return None
+    pitch = np.median(np.diff(rows[beside, 0]))
+    height = np.median(rows[beside, 1] - rows[beside, 0])
+
+    def walk(i, step):
+        while 0 <= i + step < len(rows):
+            # Faded digits shift a row's top or its bottom, rarely both, and
+            # never grow, unlike header text with descenders.
+            n = np.abs(rows[i + step] - rows[i]) / pitch
+            if not np.any((abs(n - np.round(n)) < 0.15) & (n > 0.5) & (n < 3.5)):
+                break
+            if rows[i + step, 1] - rows[i + step, 0] > 1.2 * height:
+                break
+            i += step
+        return i
+
+    first, last = walk(beside[0], -1), walk(beside[-1], 1)
+    return round(rows[first, 0] - 0.4 * height), round(rows[last, 1] + 0.5 * height)
 
 
 def components(ink):
