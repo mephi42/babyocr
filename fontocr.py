@@ -44,9 +44,7 @@ import pymupdf
 import uharfbuzz as hb
 from fontTools.ttLib import TTCollection, TTFont
 
-DEFAULT_CHARS = (
-    "".join(chr(c) for c in range(33, 127)) + "‘’“”–—…•§°±×€£©®"
-)
+DEFAULT_CHARS = "".join(chr(c) for c in range(33, 127)) + "‘’“”–—…•§°±×€£©®"
 LIGATURES = ("ff", "fi", "fl", "ffi", "ffl", "ft", "st")
 
 # Template ink pixels are classed by depth inside the outline (>= 3, 2, 1);
@@ -73,6 +71,7 @@ _pool = ThreadPoolExecutor(min(8, os.cpu_count() or 1))
 
 # ---------------------------------------------------------------- font lookup
 
+
 def _key(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
@@ -80,24 +79,32 @@ def _key(s):
 def _font_files():
     seen = set()
     if shutil.which("fc-list"):
-        out = subprocess.run(["fc-list", "--format", "%{file}\n"],
-                             capture_output=True, text=True).stdout
+        out = subprocess.run(
+            ["fc-list", "--format", "%{file}\n"], capture_output=True, text=True
+        ).stdout
         for line in out.splitlines():
             seen.add(Path(line))
             yield Path(line)
     home = Path.home()
-    dirs = [home / ".fonts", home / ".local/share/fonts", home / "Library/Fonts",
-            Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
-            Path("/Library/Fonts"), Path("/System/Library/Fonts")]
-    for var, sub in (("WINDIR", "Fonts"),
-                     ("LOCALAPPDATA", "Microsoft/Windows/Fonts")):
+    dirs = [
+        home / ".fonts",
+        home / ".local/share/fonts",
+        home / "Library/Fonts",
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+        Path("/Library/Fonts"),
+        Path("/System/Library/Fonts"),
+    ]
+    for var, sub in (("WINDIR", "Fonts"), ("LOCALAPPDATA", "Microsoft/Windows/Fonts")):
         if os.environ.get(var):
             dirs.append(Path(os.environ[var]) / sub)
     for d in dirs:
         if d.is_dir():
             for f in d.rglob("*"):
-                if f.suffix.lower() in (".ttf", ".otf", ".ttc", ".otc") \
-                        and f not in seen:
+                if (
+                    f.suffix.lower() in (".ttf", ".otf", ".ttc", ".otc")
+                    and f not in seen
+                ):
                     seen.add(f)
                     yield f
 
@@ -112,28 +119,37 @@ def find_font(name):
     family_match = None
     for f in _font_files():
         try:
-            if f.suffix.lower() in (".ttc", ".otc"):
-                fonts = TTCollection(str(f), lazy=True).fonts
-            else:
-                fonts = [TTFont(str(f), lazy=True)]
-        except Exception:
+            file = open(f, "rb")
+        except OSError:
             continue
-        for i, tt in enumerate(fonts):
+        with file:
             try:
-                names = tt["name"]
+                if f.suffix.lower() in (".ttc", ".otc"):
+                    fonts = TTCollection(file, lazy=True).fonts
+                else:
+                    fonts = [TTFont(file, lazy=True)]
             except Exception:
                 continue
+            for i, tt in enumerate(fonts):
+                try:
+                    names = tt["name"]
+                except Exception:
+                    continue
 
-            def get(nid):
-                return names.getDebugName(nid) or ""
+                def get(nid):
+                    return names.getDebugName(nid) or ""
 
-            if want in (_key(get(4)), _key(get(6))):
-                return str(f), i
-            family = get(16) or get(1)
-            style = get(17) or get(2)
-            if want == _key(family) and _key(style) in ("regular", "book",
-                                                        "roman", "normal"):
-                family_match = family_match or (str(f), i)
+                if want in (_key(get(4)), _key(get(6))):
+                    return str(f), i
+                family = get(16) or get(1)
+                style = get(17) or get(2)
+                if want == _key(family) and _key(style) in (
+                    "regular",
+                    "book",
+                    "roman",
+                    "normal",
+                ):
+                    family_match = family_match or (str(f), i)
     if family_match:
         return family_match
     sys.exit(f"fontocr: font not found: {name!r}")
@@ -141,13 +157,15 @@ def find_font(name):
 
 # ------------------------------------------------------------ glyph templates
 
+
 @dataclass
 class Unit:
     """A unit of text that prints as a fixed glyph cluster: one character,
     or a ligature."""
+
     text: str
-    glyphs: list   # (glyph id, x, y) in font units, relative to the pen
-    advance: int   # font units
+    glyphs: list  # (glyph id, x, y) in font units, relative to the pen
+    advance: int  # font units
 
 
 class Font:
@@ -157,19 +175,19 @@ class Font:
         hbface = hb.Face(hb.Blob.from_file_path(path), index)
         self.upem = hbface.upem
         self.hb = hb.Font(hbface)
-        cmap = TTFont(path, fontNumber=index, lazy=True).getBestCmap() or {}
+        with TTFont(path, fontNumber=index, lazy=True) as tt:
+            cmap = tt.getBestCmap() or {}
         chars = [c for c in dict.fromkeys(chars) if ord(c) in cmap]
         self.units = [self._unit(c) for c in chars]
         for lig in LIGATURES:
-            if all(ord(c) in cmap for c in lig) and \
-                    len(self._shape(lig)) < len(lig):
+            if all(ord(c) in cmap for c in lig) and len(self._shape(lig)) < len(lig):
                 self.units.append(self._unit(lig))
-        self.units = [u for u in self.units
-                      if u and all(g[0] for g in u.glyphs)]
+        self.units = [u for u in self.units if u and all(g[0] for g in u.glyphs)]
         self.space = sum(a for _, a, _, _ in self._shape(" "))
         self.kern = self._kerning()
-        self.trans = np.array([[_transition(a.text, b.text) for b in self.units]
-                               for a in self.units])
+        self.trans = np.array(
+            [[_transition(a.text, b.text) for b in self.units] for a in self.units]
+        )
         self._cache = {}
         self._coverage = {}
 
@@ -178,8 +196,10 @@ class Font:
         buf.add_str(text)
         buf.guess_segment_properties()
         hb.shape(self.hb, buf, {"kern": True, "liga": True})
-        return [(i.codepoint, p.x_advance, p.x_offset, p.y_offset)
-                for i, p in zip(buf.glyph_infos, buf.glyph_positions)]
+        return [
+            (i.codepoint, p.x_advance, p.x_offset, p.y_offset)
+            for i, p in zip(buf.glyph_infos, buf.glyph_positions)
+        ]
 
     def _unit(self, text):
         glyphs, pen = [], 0
@@ -212,15 +232,20 @@ class Font:
         for u in self.units:
             parts = []
             for gid, x, y in u.glyphs:
-                face.set_transform(freetype.Matrix(0x10000, 0, 0, 0x10000),
-                                   freetype.Vector(round((x * scale + phase)
-                                                         * 64),
-                                                   round(y * scale * 64)))
+                face.set_transform(
+                    freetype.Matrix(0x10000, 0, 0, 0x10000),
+                    freetype.Vector(
+                        round((x * scale + phase) * 64), round(y * scale * 64)
+                    ),
+                )
                 face.load_glyph(gid, flags)
                 bm = face.glyph.bitmap
                 a = np.array(bm.buffer, np.uint8)
-                a = a.reshape(bm.rows, bm.pitch)[:, :bm.width] if bm.rows else \
-                    np.zeros((0, 0), np.uint8)
+                a = (
+                    a.reshape(bm.rows, bm.pitch)[:, : bm.width]
+                    if bm.rows
+                    else np.zeros((0, 0), np.uint8)
+                )
                 parts.append((a, face.glyph.bitmap_left, face.glyph.bitmap_top))
             x0 = min(p[1] for p in parts)
             y0 = max(p[2] for p in parts)
@@ -229,11 +254,15 @@ class Font:
             canvas = np.zeros((max(h, 1), max(w, 1)), np.float32)
             for a, l, t in parts:
                 r, c = y0 - t, l - x0
-                np.maximum(canvas[r:r + a.shape[0], c:c + a.shape[1]], a,
-                           out=canvas[r:r + a.shape[0], c:c + a.shape[1]])
+                np.maximum(
+                    canvas[r : r + a.shape[0], c : c + a.shape[1]],
+                    a,
+                    out=canvas[r : r + a.shape[0], c : c + a.shape[1]],
+                )
             out.append((canvas, x0, y0))
-        face.set_transform(freetype.Matrix(0x10000, 0, 0, 0x10000),
-                           freetype.Vector(0, 0))
+        face.set_transform(
+            freetype.Matrix(0x10000, 0, 0, 0x10000), freetype.Vector(0, 0)
+        )
         self._coverage[key] = out
         return out
 
@@ -249,6 +278,7 @@ class Print:
     """How the scan distorts glyph shapes: Gaussian blur (pixels) followed by
     a threshold on ink coverage.  A level below 0.5 thickens strokes, above
     thins them."""
+
     blur: float
     level: float
 
@@ -256,7 +286,8 @@ class Print:
 @dataclass
 class Variant:
     """Units rendered at one subpixel phase."""
-    classes: list   # per unit: pixel class, -1 off the glyph
+
+    classes: list  # per unit: pixel class, -1 off the glyph
     left: np.ndarray
     top: np.ndarray
     counts: np.ndarray  # per unit and class
@@ -274,13 +305,15 @@ class Templates:
         v = self.variants[0]
         self.classes, self.left, self.top = v.classes, v.left, v.top
         self.ink = v.counts.sum(1)
-        self.adv = np.maximum(1, np.round(
-            [u.advance * scale for u in font.units])).astype(np.int32)
+        self.adv = np.maximum(
+            1, np.round([u.advance * scale for u in font.units])
+        ).astype(np.int32)
         self.kern = np.round(font.kern * scale).astype(np.int32)
         self.space = max(2, round(font.space * scale))
         self.ascent = int(max(v.top.max() for v in self.variants))
-        self.descent = int(max(c.shape[0] - t for v in self.variants
-                               for c, t in zip(v.classes, v.top)))
+        self.descent = int(
+            max(c.shape[0] - t for v in self.variants for c, t in zip(v.classes, v.top))
+        )
         self.text = [u.text for u in font.units]
         self.glyph_cost = GLYPH_COST_PER_EM2 * em * em
         self.prior = np.array([_prior(t) for t in self.text]) - self.glyph_cost
@@ -298,24 +331,25 @@ class Templates:
         for raw, x0, y0 in font.coverage(scale, phase):
             canvas = np.pad(raw, m)
             x0, y0 = x0 - m, y0 + m
-            blurred = cv2.GaussianBlur(canvas, (0, 0), prn.blur) \
-                if prn.blur > 0 else canvas
+            blurred = (
+                cv2.GaussianBlur(canvas, (0, 0), prn.blur) if prn.blur > 0 else canvas
+            )
             # Thin features (underscores, hairlines) may thin out but not
             # vanish.
-            b = ((blurred >= prn.level * 255) |
-                 ((canvas >= 128) & (blurred >= prn.level * 128))
-                 ).astype(np.uint8)
+            b = (
+                (blurred >= prn.level * 255)
+                | ((canvas >= 128) & (blurred >= prn.level * 128))
+            ).astype(np.uint8)
             ys, xs = np.nonzero(b)
             if len(ys) == 0:
                 b, l, t = np.zeros((1, 1), np.uint8), 0, 0
             else:
-                b = b[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+                b = b[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
                 l, t = x0 + xs.min(), y0 - ys.min()
             classes.append(_pixel_classes(b))
             left.append(l)
             top.append(t)
-        counts = np.array([np.bincount(c[c >= 0], minlength=NCLASS)
-                           for c in classes])
+        counts = np.array([np.bincount(c[c >= 0], minlength=NCLASS) for c in classes])
         return Variant(classes, np.array(left), np.array(top), counts)
 
     @cached_property
@@ -336,12 +370,12 @@ class Templates:
             if r1 <= r0:
                 continue
             for i in range(2 * S + 1):
-                dx = self.adv[p] + self.kern[p, g] + i - S + \
-                    self.left[g] - self.left[p]
+                dx = self.adv[p] + self.kern[p, g] + i - S + self.left[g] - self.left[p]
                 c0, c1 = max(0, dx), min(a.shape[1], dx + b.shape[1])
                 if c1 > c0:
                     out[p, g, i] = np.count_nonzero(
-                        a[r0:r1, c0:c1] & b[r0 - dy:r1 - dy, c0 - dx:c1 - dx])
+                        a[r0:r1, c0:c1] & b[r0 - dy : r1 - dy, c0 - dx : c1 - dx]
+                    )
         return out
 
     def weighted(self, channel):
@@ -352,8 +386,9 @@ class Templates:
             w, l0 = channel.weights()
             w = np.append(w, 0).astype(np.float32)
             self._weighted[channel] = [
-                ([np.ascontiguousarray(w[c]) for c in v.classes],
-                 v.counts @ l0) for v in self.variants]
+                ([np.ascontiguousarray(w[c]) for c in v.classes], v.counts @ l0)
+                for v in self.variants
+            ]
         return self._weighted[channel]
 
 
@@ -399,6 +434,7 @@ def _ambiguous_groups(tpl):
 
 # ------------------------------------------------------------- page geometry
 
+
 def rasterize(page, dpi):
     if dpi is None:
         dpi = 300
@@ -410,7 +446,7 @@ def rasterize(page, dpi):
                 dpi = min(600, max(150, round(im["width"] / (r.width / 72))))
     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
     a = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.stride)
-    return a[:, :pix.w].copy(), dpi
+    return a[:, : pix.w].copy(), dpi
 
 
 def binarize(gray):
@@ -425,20 +461,52 @@ def binarize(gray):
 def _rotate(img, angle, border):
     h, w = img.shape
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1)
-    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR,
-                          borderValue=border)
+    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderValue=border)
 
 
 def skew_angle(ink, max_angle=5.0):
     s = 1200 / ink.shape[1]
-    small = cv2.resize(ink.astype(np.float32), None, fx=s, fy=s,
-                       interpolation=cv2.INTER_AREA)
+    small = cv2.resize(
+        ink.astype(np.float32), None, fx=s, fy=s, interpolation=cv2.INTER_AREA
+    )
 
     def sharpness(a):
         return np.square(np.diff(_rotate(small, a, 0).sum(1))).sum()
 
     best = max(np.arange(-max_angle, max_angle + 1e-9, 0.25), key=sharpness)
     return max(np.arange(best - 0.25, best + 0.25 + 1e-9, 0.02), key=sharpness)
+
+
+def strip_geany(ink, dpi):
+    """Erase the page header, line numbers and page number that Geany prints
+    around the text.  The text area is bounded by the rule after the line
+    numbers, which starts 1.7pt above it, where it joins the header frame:
+    https://github.com/geany/geany/blob/2.0.0/src/printing.c#L467-L481
+    Returns False if the page has no such rule."""
+    pt = dpi / 72
+    m = cv2.dilate(ink, np.ones((1, 3), np.uint8))
+    m = cv2.morphologyEx(
+        m, cv2.MORPH_CLOSE, np.ones((max(3, round(1.5 * pt)), 1), np.uint8)
+    )
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dpi, 1), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    if len(stats) < 2:
+        return False
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_HEIGHT]))
+    if stats[i, cv2.CC_STAT_HEIGHT] < ink.shape[0] / 2:
+        return False
+    ys, xs = np.nonzero(labels == i)
+    # The rule may lean against the deskewed text.
+    coef = np.polyfit(ys, xs, 1)
+    right = (
+        np.polyval(coef, np.arange(ink.shape[0]))
+        + (xs - np.polyval(coef, ys)).max()
+        + 1
+    )
+    ink[np.arange(ink.shape[1])[None, :] <= right[:, None]] = 0
+    ink[: ys.min() + round(2 * pt)] = 0
+    ink[ys.max() + 1 :] = 0
+    return True
 
 
 def components(ink):
@@ -464,13 +532,15 @@ class Line:
 
 
 def find_lines(ink, stats, xh):
-    keep = (stats[:, cv2.CC_STAT_HEIGHT] < 8 * xh) & \
-           (stats[:, cv2.CC_STAT_WIDTH] < 40 * xh) & \
-           (stats[:, cv2.CC_STAT_AREA] >= 3)
+    keep = (
+        (stats[:, cv2.CC_STAT_HEIGHT] < 8 * xh)
+        & (stats[:, cv2.CC_STAT_WIDTH] < 40 * xh)
+        & (stats[:, cv2.CC_STAT_AREA] >= 3)
+    )
     stats = stats[keep]
     prof = np.zeros(ink.shape[0])
     for x, y, w, h, a in stats:
-        prof[y:y + h] += a / h
+        prof[y : y + h] += a / h
     win = max(3, int(xh) | 1)
     smooth = np.convolve(prof, np.ones(win) / win, "same")
     floor = 0.1 * np.percentile(smooth[smooth > 0], 90) if smooth.any() else 1
@@ -488,19 +558,31 @@ def find_lines(ink, stats, xh):
         if not sel.any():
             continue
         s = stats[sel]
-        lines.append(Line(base, int(s[:, 0].min()),
-                          int((s[:, 0] + s[:, 2]).max())))
+        lines.append(Line(base, int(s[:, 0].min()), int((s[:, 0] + s[:, 2]).max())))
     return lines
 
 
 # ------------------------------------------------------------------ decoding
 
+
 @numba.njit(cache=True, nogil=True)
-def _viterbi(M, adv, kern, trans, prior, overlap, overlap_pen, slack,
-             slack_pen, sp_min, sp_max, sp_cost):
+def _viterbi(
+    M,
+    adv,
+    kern,
+    trans,
+    prior,
+    overlap,
+    overlap_pen,
+    slack,
+    slack_pen,
+    sp_min,
+    sp_max,
+    sp_cost,
+):
     G, W = M.shape
     score = np.zeros(W + 1)
-    kind = np.zeros(W + 1, np.int8)   # 0 line start, 1 glyph, 2 space
+    kind = np.zeros(W + 1, np.int8)  # 0 line start, 1 glyph, 2 space
     unit = np.full(W + 1, -1, np.int32)
     prev = np.zeros(W + 1, np.int32)
     orig = np.zeros(W + 1, np.int32)
@@ -543,6 +625,7 @@ def _viterbi(M, adv, kern, trans, prior, overlap, overlap_pen, slack,
 class Channel:
     """P(black) for each template pixel class, and for paper away from any
     glyph."""
+
     alpha: tuple = (0.97, 0.93, 0.8)
     paper: float = 0.03
 
@@ -556,11 +639,11 @@ class Channel:
 @dataclass
 class Decoded:
     score: float
-    glyphs: list    # (unit, origin x, dy, phase) in strip coordinates
-    spaces: list    # (pen x, width)
+    glyphs: list  # (unit, origin x, dy, phase) in strip coordinates
+    spaces: list  # (pen x, width)
     strip: np.ndarray
-    bl: int         # baseline row in strip
-    x_off: int      # page column of strip column 0
+    bl: int  # baseline row in strip
+    x_off: int  # page column of strip column 0
     y_off: int
 
 
@@ -574,7 +657,7 @@ def line_strip(ink, line, tpl):
     sy0, sy1 = max(0, y0), min(ink.shape[0], y1)
     sx0, sx1 = max(0, x0), min(ink.shape[1], x1)
     if sy1 > sy0 and sx1 > sx0:
-        strip[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0] = ink[sy0:sy1, sx0:sx1]
+        strip[sy0 - y0 : sy1 - y0, sx0 - x0 : sx1 - x0] = ink[sy0:sy1, sx0:sx1]
     return strip, tpl.ascent + r, x0, y0
 
 
@@ -585,14 +668,15 @@ def decode_line(ink, line, tpl, channel):
     G = len(tpl.text)
     full = np.full((G, 2 * R + 1, W), -1e9, np.float32)
     phase = np.zeros(full.shape, np.int8)
-    for ph, (v, (weights, const)) in enumerate(zip(tpl.variants,
-                                                    tpl.weighted(channel))):
+    for ph, (v, (weights, const)) in enumerate(
+        zip(tpl.variants, tpl.weighted(channel))
+    ):
         for g, T in enumerate(weights):
             h, w = T.shape
             r0 = bl - v.top[g] - R
             if w > W:
                 continue
-            res = cv2.matchTemplate(strip[r0:r0 + h + 2 * R], T, cv2.TM_CCORR)
+            res = cv2.matchTemplate(strip[r0 : r0 + h + 2 * R], T, cv2.TM_CCORR)
             res += const[g]
             # Result column c puts the bitmap's left edge at c, i.e. origin
             # c - left.
@@ -601,7 +685,7 @@ def decode_line(ink, line, tpl, channel):
             o0, o1 = c0 - lft, min(W, res.shape[1] - lft)
             if o1 > o0:
                 dst = full[g, :, o0:o1]
-                src = res[:, c0:c0 + o1 - o0]
+                src = res[:, c0 : c0 + o1 - o0]
                 better = src > dst
                 dst[better] = src[better]
                 phase[g, :, o0:o1][better] = ph
@@ -616,10 +700,19 @@ def decode_line(ink, line, tpl, channel):
 
     sp = tpl.space
     score, kind, unit, prev, orig = _viterbi(
-        M, tpl.adv, tpl.kern, tpl.trans, tpl.prior, tpl.overlap,
+        M,
+        tpl.adv,
+        tpl.kern,
+        tpl.trans,
+        tpl.prior,
+        tpl.overlap,
         float(np.max(np.log(np.array(channel.alpha) / channel.paper))),
-        tpl.slack, 2.0, max(2, round(0.5 * sp)), max(3, round(4 * sp)),
-        -tpl.glyph_cost)
+        tpl.slack,
+        2.0,
+        max(2, round(0.5 * sp)),
+        max(3, round(4 * sp)),
+        -tpl.glyph_cost,
+    )
     x = int(score.argmax())
     glyphs, spaces = [], []
     while kind[x] != 0:
@@ -642,7 +735,7 @@ def _baseline(full, tpl):
     W = full.shape[2]
     pos = np.maximum(full.max(0), 0)
     nb = 2 * (R - J) + 1
-    win = np.stack([pos[b:b + 2 * J + 1].max(0) for b in range(nb)])
+    win = np.stack([pos[b : b + 2 * J + 1].max(0) for b in range(nb)])
     chunk = max(8, round(4 * tpl.em))
     starts = np.arange(0, W, chunk)
     sums = np.add.reduceat(win, starts, axis=1)
@@ -660,13 +753,13 @@ def _baseline(full, tpl):
             break
         x, y, w = x[keep], y[keep], w[keep]
     coef = np.polyfit(x, y, deg, w=w)
-    return np.clip(np.round(np.polyval(coef, np.arange(W))), 0,
-                   nb - 1).astype(int)
+    return np.clip(np.round(np.polyval(coef, np.arange(W))), 0, nb - 1).astype(int)
 
 
 def line_text(d, tpl):
-    events = [(o, "g", g) for g, o, _, _ in d.glyphs] + \
-             [(x, "s", w) for x, w in d.spaces]
+    events = [(o, "g", g) for g, o, _, _ in d.glyphs] + [
+        (x, "s", w) for x, w in d.spaces
+    ]
     events.sort()
     out, gap = [], 0
     for _, k, v in events:
@@ -674,8 +767,7 @@ def line_text(d, tpl):
             gap += v
             continue
         if gap:
-            out.append(" " if gap <= 3 * tpl.space
-                       else " " * round(gap / tpl.space))
+            out.append(" " if gap <= 3 * tpl.space else " " * round(gap / tpl.space))
             gap = 0
         out.append(tpl.text[v] if v not in tpl.ambiguous else (v,))
     for i, t in enumerate(out):
@@ -717,7 +809,7 @@ def class_strip(d, tpl):
         h, w = cls.shape
         if c < 0 or c + w > out.shape[1]:
             continue
-        view = out[r:r + h, c:c + w]
+        view = out[r : r + h, c : c + w]
         np.minimum(view, np.where(cls >= 0, cls, NCLASS), out=view)
     return out
 
@@ -749,26 +841,28 @@ def estimate_channel(decoded, tpl):
     if not total[:NCLASS].all():
         return Channel()
     p = (black + 1) / (total + 2)
-    return Channel(tuple(float(x) for x in np.clip(p[:NCLASS], 0.005, 0.995)),
-                   float(np.clip(p[NCLASS], 0.002, 0.3)))
+    return Channel(
+        tuple(float(x) for x in np.clip(p[:NCLASS], 0.005, 0.995)),
+        float(np.clip(p[NCLASS], 0.002, 0.3)),
+    )
 
 
 # ------------------------------------------------------------- size search
 
+
 def decode_lines(ink, lines, tpls, channel):
     for t in set(tpls):
         t.weighted(channel)
-    return list(_pool.map(lambda lt: decode_line(ink, lt[0], lt[1], channel),
-                          zip(lines, tpls)))
+    return list(
+        _pool.map(lambda lt: decode_line(ink, lt[0], lt[1], channel), zip(lines, tpls))
+    )
 
 
 def best_templates(ink, lines, tpls, channel):
     """The candidate template set that best explains the lines."""
     jobs = [(ln, t) for t in tpls for ln in lines]
-    res = decode_lines(ink, [j[0] for j in jobs], [j[1] for j in jobs],
-                       channel)
-    scores = np.add.reduceat([d.score for d in res],
-                             np.arange(0, len(res), len(lines)))
+    res = decode_lines(ink, [j[0] for j in jobs], [j[1] for j in jobs], channel)
+    scores = np.add.reduceat([d.score for d in res], np.arange(0, len(res), len(lines)))
     return tpls[int(np.argmax(scores))]
 
 
@@ -777,8 +871,9 @@ def search_size(ink, lines, font, prn, channel, lo, hi, steps):
     for step in steps:
         ems = np.arange(lo, hi + 1e-9, step * (lo + hi) / 2)
         phases = PHASES if step < 0.01 else PHASES[:1]
-        best = best_templates(ink, lines, [font.templates(em, prn, phases)
-                                           for em in ems], channel).em
+        best = best_templates(
+            ink, lines, [font.templates(em, prn, phases) for em in ems], channel
+        ).em
         lo, hi = best * (1 - 1.5 * step), best * (1 + 1.5 * step)
     return best
 
@@ -811,11 +906,13 @@ def sample_lines(lines, n=6):
 
 # --------------------------------------------------------------------- main
 
+
 class Recognizer:
-    def __init__(self, font, size_pt=None, log=None):
+    def __init__(self, font, size_pt=None, log=None, geany=False):
         self.font = font
         self.size_pt = size_pt
-        self.em = None          # page em in pixels at self.dpi
+        self.geany = geany
+        self.em = None  # page em in pixels at self.dpi
         self.dpi = None
         self.prn = Print(0.7, 0.5)
         self.channel = Channel()
@@ -828,30 +925,55 @@ class Recognizer:
         sample = sample_lines(lines)
         if self.size_pt:
             em0 = self.size_pt * self.dpi / 72
-            em = search_size(ink, sample, self.font, self.prn, self.channel,
-                             em0 * 0.9, em0 * 1.1, (0.02,))
+            em = search_size(
+                ink,
+                sample,
+                self.font,
+                self.prn,
+                self.channel,
+                em0 * 0.9,
+                em0 * 1.1,
+                (0.02,),
+            )
         else:
             em0 = xh / self.xh_per_em
-            em = search_size(ink, sample[:3], self.font, self.prn,
-                             self.channel, em0 * 0.6, em0 * 1.6, (0.05, 0.01))
+            em = search_size(
+                ink,
+                sample[:3],
+                self.font,
+                self.prn,
+                self.channel,
+                em0 * 0.6,
+                em0 * 1.6,
+                (0.05, 0.01),
+            )
         for _ in range(2):
             tpl = self.font.templates(em, self.prn)
-            decoded = decode_lines(ink, sample, [tpl] * len(sample),
-                                   self.channel)
+            decoded = decode_lines(ink, sample, [tpl] * len(sample), self.channel)
             self.prn = fit_print(decoded, self.font, em, self.dpi)
             tpl = self.font.templates(em, self.prn)
             self.channel = estimate_channel(
-                decode_lines(ink, sample, [tpl] * len(sample), self.channel),
-                tpl)
-            em = search_size(ink, sample, self.font, self.prn, self.channel,
-                             em * 0.97, em * 1.03, (0.01, 0.004))
+                decode_lines(ink, sample, [tpl] * len(sample), self.channel), tpl
+            )
+            em = search_size(
+                ink,
+                sample,
+                self.font,
+                self.prn,
+                self.channel,
+                em * 0.97,
+                em * 1.03,
+                (0.01, 0.004),
+            )
         self.em = em
-        self.log(f"fontocr: em {self.em:.2f}px "
-                 f"({self.em * 72 / self.dpi:.2f}pt at {self.dpi}dpi), "
-                 f"blur {self.prn.blur}px, level {self.prn.level}, "
-                 "P(black) by pixel class "
-                 + " ".join(f"{a:.2f}" for a in self.channel.alpha)
-                 + f", paper {self.channel.paper:.3f}")
+        self.log(
+            f"fontocr: em {self.em:.2f}px "
+            f"({self.em * 72 / self.dpi:.2f}pt at {self.dpi}dpi), "
+            f"blur {self.prn.blur}px, level {self.prn.level}, "
+            "P(black) by pixel class "
+            + " ".join(f"{a:.2f}" for a in self.channel.alpha)
+            + f", paper {self.channel.paper:.3f}"
+        )
 
     def page(self, gray, dpi, debug=None):
         if self.dpi is not None and dpi != self.dpi and self.em:
@@ -862,6 +984,8 @@ class Recognizer:
         if abs(angle) > 0.01:
             gray = _rotate(gray, angle, 255)
             ink = binarize(gray)
+        if self.geany and not strip_geany(ink, dpi):
+            self.log("fontocr: no Geany line number rule found")
         labels, stats = components(ink)
         xh = typical_height(stats)
         if xh is None:
@@ -884,8 +1008,16 @@ class Recognizer:
             # explain get a size of their own.
             if explained(decoded[i], tpl, self.xh_per_em) >= 0.75:
                 continue
-            em = search_size(ink, [ln], self.font, self.prn, self.channel,
-                             self.em * 0.6, self.em * 2.6, (0.05, 0.01))
+            em = search_size(
+                ink,
+                [ln],
+                self.font,
+                self.prn,
+                self.channel,
+                self.em * 0.6,
+                self.em * 2.6,
+                (0.05, 0.01),
+            )
             t = self.font.templates(em, self.prn)
             d = decode_line(ink, ln, t, self.channel)
             if d.score > decoded[i].score:
@@ -898,8 +1030,11 @@ class Recognizer:
             text = line_text(d, t)
             if not text.strip():
                 continue
-            if prev_base is not None and pitch and \
-                    ln.baseline - prev_base > 1.6 * pitch:
+            if (
+                prev_base is not None
+                and pitch
+                and ln.baseline - prev_base > 1.6 * pitch
+            ):
                 out.append("")
             prev_base = ln.baseline
             out.append(text.rstrip())
@@ -936,42 +1071,76 @@ def parse_pages(spec, n):
     return pages
 
 
+def ocr(
+    font,
+    pdf,
+    pages=None,
+    dpi=None,
+    size_pt=None,
+    geany=False,
+    debug_dir=None,
+    log=None,
+):
+    """The text of the PDF's pages, separated by form feeds."""
+    rec = Recognizer(font, size_pt, log, geany)
+    if debug_dir:
+        Path(debug_dir).mkdir(parents=True, exist_ok=True)
+
+    doc = pymupdf.open(pdf)
+    texts = []
+    for pno in parse_pages(pages, doc.page_count):
+        gray, page_dpi = rasterize(doc[pno], dpi)
+        debug = Path(debug_dir) / f"page-{pno + 1:03d}.png" if debug_dir else None
+        texts.append(rec.page(gray, page_dpi, debug))
+        rec.log(f"fontocr: page {pno + 1} done")
+    return "\f".join(texts) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("font", help="installed font name (e.g. 'Times New Roman',"
-                    " 'DejaVuSerif-Bold') or path to a font file")
+    ap.add_argument(
+        "font",
+        help="installed font name (e.g. 'Times New Roman',"
+        " 'DejaVuSerif-Bold') or path to a font file",
+    )
     ap.add_argument("pdf", help="scanned PDF")
     ap.add_argument("-o", "--output", help="output text file (default stdout)")
     ap.add_argument("--pages", help="pages to process, e.g. '1-3,7'")
-    ap.add_argument("--dpi", type=int,
-                    help="rasterization DPI (default: the scan's own)")
-    ap.add_argument("--size", type=float,
-                    help="font size in points, if known (narrows the search)")
-    ap.add_argument("--chars", default="",
-                    help="extra characters the document may contain")
-    ap.add_argument("--debug-dir",
-                    help="write page images with the decoded glyphs overlaid")
+    ap.add_argument(
+        "--dpi", type=int, help="rasterization DPI (default: the scan's own)"
+    )
+    ap.add_argument(
+        "--size", type=float, help="font size in points, if known (narrows the search)"
+    )
+    ap.add_argument(
+        "--chars", default="", help="extra characters the document may contain"
+    )
+    ap.add_argument(
+        "--debug-dir", help="write page images with the decoded glyphs overlaid"
+    )
+    ap.add_argument(
+        "--geany",
+        action="store_true",
+        help="strip the page header, line numbers and page "
+        "numbers of a Geany printout (needs line numbers)",
+    )
     ap.add_argument("-q", "--quiet", action="store_true")
     args = ap.parse_args()
 
-    log = (lambda *a: None) if args.quiet else \
-        (lambda *a: print(*a, file=sys.stderr))
+    log = (lambda *a: None) if args.quiet else (lambda *a: print(*a, file=sys.stderr))
     path, index = find_font(args.font)
     log(f"fontocr: using {path}" + (f" #{index}" if index else ""))
     font = Font(path, index, DEFAULT_CHARS + args.chars)
-    rec = Recognizer(font, args.size, log)
-    if args.debug_dir:
-        Path(args.debug_dir).mkdir(parents=True, exist_ok=True)
-
-    doc = pymupdf.open(args.pdf)
-    texts = []
-    for pno in parse_pages(args.pages, doc.page_count):
-        gray, dpi = rasterize(doc[pno], args.dpi)
-        debug = Path(args.debug_dir) / f"page-{pno + 1:03d}.png" \
-            if args.debug_dir else None
-        texts.append(rec.page(gray, dpi, debug))
-        log(f"fontocr: page {pno + 1} done")
-    text = "\f".join(texts) + "\n"
+    text = ocr(
+        font,
+        args.pdf,
+        pages=args.pages,
+        dpi=args.dpi,
+        size_pt=args.size,
+        geany=args.geany,
+        debug_dir=args.debug_dir,
+        log=log,
+    )
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
     else:
