@@ -550,14 +550,24 @@ def find_lines(ink, stats, xh):
             break
         if all(abs(y - p) > 1.4 * xh for p in peaks):
             peaks.append(int(y))
-    lines = []
     cy = stats[:, cv2.CC_STAT_TOP] + stats[:, cv2.CC_STAT_HEIGHT]
+    bases, sels = [], []
     for p in sorted(peaks):
         base = int(round(p + xh / 2))
         sel = (cy >= base - 0.5 * xh) & (cy <= base + 0.9 * xh)
-        if not sel.any():
-            continue
-        s = stats[sel]
+        if sel.any():
+            bases.append(base)
+            sels.append(sel)
+    if not bases:
+        return []
+    # Marks above the baseline, like quotes and carets, extend the line
+    # nearest to them.
+    mid = stats[:, cv2.CC_STAT_TOP] + stats[:, cv2.CC_STAT_HEIGHT] / 2
+    d = np.abs(mid[:, None] - (np.array(bases) - 0.4 * xh))
+    near = np.where(d.min(1) <= xh, d.argmin(1), -1)
+    lines = []
+    for i, (base, sel) in enumerate(zip(bases, sels)):
+        s = stats[sel | (near == i)]
         lines.append(Line(base, int(s[:, 0].min()), int((s[:, 0] + s[:, 2]).max())))
     return lines
 
