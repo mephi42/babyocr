@@ -489,20 +489,20 @@ def strip_geany(ink, dpi):
         m, cv2.MORPH_CLOSE, np.ones((max(3, round(1.5 * pt)), 1), np.uint8)
     )
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((dpi, 1), np.uint8))
-    _, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    # The rule may lean against the deskewed text, bend, and jump sideways
+    # where the scan is warped.
+    joined = cv2.dilate(m, np.ones((1, round(3 * pt)), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
     if len(stats) < 2:
         return False
     i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_HEIGHT]))
     if stats[i, cv2.CC_STAT_HEIGHT] < ink.shape[0] / 2:
         return False
-    ys, xs = np.nonzero(labels == i)
-    # The rule may lean against the deskewed text.
-    coef = np.polyfit(ys, xs, 1)
-    right = (
-        np.polyval(coef, np.arange(ink.shape[0]))
-        + (xs - np.polyval(coef, ys)).max()
-        + 1
-    )
+    ys, xs = np.nonzero((labels == i) & (m > 0))
+    edge = np.full(ink.shape[0], -1)
+    np.maximum.at(edge, ys, xs)
+    rows = np.flatnonzero(edge >= 0)
+    right = np.interp(np.arange(ink.shape[0]), rows, edge[rows]) + 1
     ink[np.arange(ink.shape[1])[None, :] <= right[:, None]] = 0
     ink[: ys.min() + round(2 * pt)] = 0
     ink[ys.max() + 1 :] = 0

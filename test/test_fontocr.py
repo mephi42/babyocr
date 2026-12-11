@@ -42,6 +42,9 @@ class TestFontOCR(unittest.TestCase):
     def test_3(self):
         self.check("3")
 
+    def test_4(self):
+        self.check("4")
+
 
 if __name__ == "__main__":
     unittest.main()
