@@ -526,9 +526,10 @@ def typical_height(stats):
 
 @dataclass
 class Line:
-    baseline: int
+    baseline: int  # at the middle column
     x0: int
     x1: int
+    slope: float = 0.0  # rows per column
 
 
 def find_lines(ink, stats, xh):
@@ -568,8 +569,25 @@ def find_lines(ink, stats, xh):
     lines = []
     for i, (base, sel) in enumerate(zip(bases, sels)):
         s = stats[sel | (near == i)]
-        lines.append(Line(base, int(s[:, 0].min()), int((s[:, 0] + s[:, 2]).max())))
+        x0, x1 = int(s[:, 0].min()), int((s[:, 0] + s[:, 2]).max())
+        base, slope = _fit_baseline(stats[sel], base, xh, (x0 + x1) / 2)
+        lines.append(Line(base, x0, x1, slope))
     return lines
+
+
+def _fit_baseline(stats, base, xh, xc):
+    """Baseline row at column xc, and slope, fitted to the bottoms of the
+    components that sit on it.  A page may skew unevenly as it feeds through
+    a scanner, so lines need not share the page's skew."""
+    x = stats[:, cv2.CC_STAT_LEFT] + stats[:, cv2.CC_STAT_WIDTH] / 2 - xc
+    y = stats[:, cv2.CC_STAT_TOP] + stats[:, cv2.CC_STAT_HEIGHT]
+    coef = np.array([0.0, base])
+    for tol in (0.5, 0.25, 0.15):
+        keep = np.abs(y - np.polyval(coef, x)) <= tol * xh
+        if keep.sum() < 3:
+            break
+        coef = np.polyfit(x[keep], y[keep], 1)
+    return int(round(coef[1])), float(coef[0])
 
 
 # ------------------------------------------------------------------ decoding
@@ -654,21 +672,22 @@ class Decoded:
     strip: np.ndarray
     bl: int  # baseline row in strip
     x_off: int  # page column of strip column 0
-    y_off: int
+    y_off: np.ndarray  # page row of strip row 0, per strip column
 
 
 def line_strip(ink, line, tpl):
     pad = round(tpl.em)
     r = tpl.search + 1
-    y0 = line.baseline - tpl.ascent - r
-    y1 = line.baseline + tpl.descent + r
     x0, x1 = line.x0 - pad, line.x1 + pad
-    strip = np.zeros((y1 - y0, x1 - x0), np.float32)
-    sy0, sy1 = max(0, y0), min(ink.shape[0], y1)
-    sx0, sx1 = max(0, x0), min(ink.shape[1], x1)
-    if sy1 > sy0 and sx1 > sx0:
-        strip[sy0 - y0 : sy1 - y0, sx0 - x0 : sx1 - x0] = ink[sy0:sy1, sx0:sx1]
-    return strip, tpl.ascent + r, x0, y0
+    cols = np.arange(x0, x1)
+    tilt = np.round(line.slope * (cols - (line.x0 + line.x1) / 2)).astype(int)
+    y_off = line.baseline - tpl.ascent - r + tilt
+    rows = y_off + np.arange(tpl.ascent + tpl.descent + 2 * r)[:, None]
+    cols = np.broadcast_to(cols, rows.shape)
+    ok = (rows >= 0) & (rows < ink.shape[0]) & (cols >= 0) & (cols < ink.shape[1])
+    strip = np.zeros(rows.shape, np.float32)
+    strip[ok] = ink[rows[ok], cols[ok]]
+    return strip, tpl.ascent + r, x0, y_off
 
 
 def decode_line(ink, line, tpl, channel):
@@ -1062,7 +1081,7 @@ def write_overlay(path, ink, decoded):
         ideal = class_strip(d, t) < NCLASS
         ys, xs = np.nonzero(ideal)
         scan = d.strip[ys, xs] > 0
-        ys, xs = ys + d.y_off, xs + d.x_off
+        ys, xs = ys + d.y_off[xs], xs + d.x_off
         ok = (ys >= 0) & (ys < img.shape[0]) & (xs >= 0) & (xs < img.shape[1])
         img[ys[ok & scan], xs[ok & scan]] = (0, 0, 0)
         img[ys[ok & ~scan], xs[ok & ~scan]] = (0, 0, 255)
